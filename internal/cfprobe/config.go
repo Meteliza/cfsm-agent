@@ -184,6 +184,10 @@ func readConfig(path string) (Config, error) {
 	cfg.AutoUpdate = values["AUTO_UPDATE"] == "1"
 	cfg.UpdateProxy = strings.TrimSpace(values["UPDATE_PROXY"])
 	cfg.ConfigMD5 = values["CONFIG_MD5"]
+	cfg.CgroupMode = values["CGROUP_MODE"] == "1"
+	cfg.MemTotalMB = uint64(max(parseIntDefault(values["MEM_TOTAL_MB"], 0), 0))
+	cfg.DiskPath = strings.TrimSpace(values["DISK_PATH"])
+	cfg.DiskTotalMB = uint64(max(parseIntDefault(values["DISK_TOTAL_MB"], 0), 0))
 	if cfg.ConfigMD5 == "" {
 		cfg.ConfigMD5 = "none"
 	}
@@ -230,6 +234,18 @@ func writeConfig(path string, cfg Config) error {
 		cfg.ConfigMD5 = "none"
 	}
 	writeKV("CONFIG_MD5", cfg.ConfigMD5)
+	if cfg.CgroupMode {
+		writeKV("CGROUP_MODE", "1")
+	}
+	if cfg.MemTotalMB > 0 {
+		writeKV("MEM_TOTAL_MB", strconv.FormatUint(cfg.MemTotalMB, 10))
+	}
+	if cfg.DiskPath != "" {
+		writeKV("DISK_PATH", cfg.DiskPath)
+	}
+	if cfg.DiskTotalMB > 0 {
+		writeKV("DISK_TOTAL_MB", strconv.FormatUint(cfg.DiskTotalMB, 10))
+	}
 
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, buf.Bytes(), 0o600); err != nil {

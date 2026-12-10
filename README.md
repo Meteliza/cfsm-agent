@@ -1,5 +1,36 @@
 # cfsm-agent
 
+> **这是 [huilang-me/cfsm-agent](https://github.com/huilang-me/cfsm-agent) 的私用 fork**，只为在 Pterodactyl 等受限 Docker 容器里运行而加了「容器模式」，版本号形如 `v1.1.5-cg.1`。不向上游提交，上游发新版后手动同步。配套部署工具见 [cf-server-monitor-for-pterodactyl](https://github.com/Meteliza/cf-server-monitor-for-pterodactyl)。
+
+## 容器模式（本 fork 新增）
+
+上游在 Linux 上读的是 `/proc/meminfo`、`/proc/stat`、`/proc/diskstats` 和挂载点 `statfs`，放进容器后得到的是整台宿主机的数字。在 `config.conf` 里加 `CGROUP_MODE="1"` 后改为读本容器的 cgroup v2：
+
+| 指标 | 来源 | 说明 |
+|---|---|---|
+| 内存 | `memory.current - memory.stat:inactive_file` | 和 `docker stats`、Pterodactyl 面板的算法一致 |
+| 内存总量 | `MEM_TOTAL_MB`，未设置时用 `memory.max` | Pterodactyl 会在面板限额上再加约 15% 的余量写进 `memory.max`（308 MiB → 354 MiB），想和面板一致就填面板上的数 |
+| Swap | `memory.swap.max` / `memory.swap.current` | |
+| CPU | `cpu.stat:usage_usec` 的增量 ÷ `cpu.max` 配额 | 100% 表示用满了配额。面板显示的是「占一个核的百分比」，例如配额 25% 时面板 5% 对应这里 20% |
+| 磁盘 IO | `io.stat` 的 rbytes/wbytes/rios/wios | 只统计本容器 |
+| 磁盘用量 | `DISK_PATH` 目录下文件大小之和（硬链接只算一次） | 和 Wings 的统计方式一致；默认 `/home/container`，不存在时为 `/` |
+| 磁盘总量 | `DISK_TOTAL_MB`，未设置时用 `DISK_PATH` 所在文件系统的大小 | 面板的磁盘配额在容器里看不到，要手动填 |
+
+示例：
+
+```
+CGROUP_MODE="1"
+MEM_TOTAL_MB="308"
+DISK_PATH="/home/container"
+DISK_TOTAL_MB="716"
+```
+
+- 这 4 个键只在本地生效，服务端下发配置时会保留。Docker 方式也可以用同名环境变量设置。
+- 读不到某个 cgroup 文件时，对应指标退回上游的宿主机读法。只支持 cgroup v2。
+- 进程数、网络流量在容器里本来就只统计本容器，不受这个开关影响。
+- `-debug=1` 时每次上报会打印 `metrics summary cpu=... ram=used/total swap=... disk=used/total`，用来和面板核对。
+
+
 `cfsm-agent` 是 CF-Server-Monitor 的 Go Probe Agent，安装后会以 `cf-probe` 服务运行，定时采集服务器资源、网络流量和探测数据，并上报到指定的 Worker 地址。
 
 ## 快速安装

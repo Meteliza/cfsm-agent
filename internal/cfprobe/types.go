@@ -53,6 +53,13 @@ type Config struct {
 	// ConfigMD5 mirrors the worker dynamic config version; local fields like
 	// AutoUpdate and UpdateProxy are intentionally outside that comparison.
 	ConfigMD5 string
+	// Container metrics (local only, never sent by the worker): CGROUP_MODE=1
+	// reads CPU/memory/disk IO from cgroup v2; MEM_TOTAL_MB and DISK_TOTAL_MB
+	// override the reported totals, DISK_PATH is the directory whose size is used.
+	CgroupMode  bool
+	MemTotalMB  uint64
+	DiskPath    string
+	DiskTotalMB uint64
 }
 
 type Paths struct {

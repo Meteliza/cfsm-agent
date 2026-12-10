@@ -19,6 +19,11 @@ var (
 )
 
 func readCPUPercent() (float64, bool) {
+	if currentContainerMetrics().Enabled {
+		if usage, ok := readCgroupCPUPercent(); ok {
+			return usage, true
+		}
+	}
 	if usage, ok := readGopsutilCPUPercent(); ok {
 		return usage, true
 	}
@@ -66,7 +71,7 @@ func readProcCPUTimes() (cpuTimes, bool) {
 func collectBasicStats() BasicStats {
 	mem := readMemInfo()
 	diskTotal, diskUsed, diskDevices := diskUsageLinux()
-	return BasicStats{
+	stats := BasicStats{
 		MemTotalMB:  mem["MemTotal"] / 1024,
 		MemUsedMB:   usedMemMB(mem),
 		SwapTotalMB: mem["SwapTotal"] / 1024,
@@ -86,6 +91,15 @@ func collectBasicStats() BasicStats {
 		TCPConn:     linuxConnCount("tcp") + linuxConnCount("tcp6"),
 		UDPConn:     linuxConnCount("udp") + linuxConnCount("udp6"),
 	}
+	if cfg := currentContainerMetrics(); cfg.Enabled {
+		mem := MemoryStats{stats.MemTotalMB, stats.MemUsedMB, stats.SwapTotalMB, stats.SwapUsedMB}
+		if applyCgroupMemory(&mem, cfg) {
+			stats.MemTotalMB, stats.MemUsedMB = mem.MemTotalMB, mem.MemUsedMB
+			stats.SwapTotalMB, stats.SwapUsedMB = mem.SwapTotalMB, mem.SwapUsedMB
+		}
+		applyContainerDisk(&stats, cfg)
+	}
+	return stats
 }
 
 func readMemoryStats() (MemoryStats, bool) {
@@ -93,12 +107,16 @@ func readMemoryStats() (MemoryStats, bool) {
 	if mem["MemTotal"] == 0 {
 		return MemoryStats{}, false
 	}
-	return MemoryStats{
+	stats := MemoryStats{
 		MemTotalMB:  mem["MemTotal"] / 1024,
 		MemUsedMB:   usedMemMB(mem),
 		SwapTotalMB: mem["SwapTotal"] / 1024,
 		SwapUsedMB:  usedSwapMB(mem),
-	}, true
+	}
+	if cfg := currentContainerMetrics(); cfg.Enabled {
+		applyCgroupMemory(&stats, cfg)
+	}
+	return stats, true
 }
 
 func readNetBytes(ifaces string) (NetBytes, error) {
@@ -440,6 +458,11 @@ func linuxDeviceMajorMinor(dev uint64) (uint64, uint64) {
 }
 
 func readDiskIOCounters(devices []DiskDeviceRef) DiskIOCounters {
+	if currentContainerMetrics().Enabled {
+		if total, ok := readCgroupIOCounters(); ok {
+			return total
+		}
+	}
 	targets := linuxDiskIOTargets(devices)
 	if len(targets) == 0 {
 		return DiskIOCounters{}

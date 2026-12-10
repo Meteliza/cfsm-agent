@@ -228,6 +228,7 @@ func Run(instance, configFile string, debug bool, version string) error {
 		return errors.New("配置缺失: SECRET/WORKER_URL 不能为空")
 	}
 	normalizeConfigIntervals(&cfg)
+	setContainerMetrics(cfg)
 
 	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals()...)
 	defer stop()
@@ -428,6 +429,7 @@ func (a *Agent) setConfig(cfg Config) {
 	a.cfgMu.Lock()
 	a.cfg = cfg
 	a.cfgMu.Unlock()
+	setContainerMetrics(cfg)
 }
 
 // reportPauseRemaining 返回距离恢复上报的剩余时间，<=0 表示未暂停。
@@ -1000,7 +1002,8 @@ func (a *Agent) shouldReportConfigState(configMD5 string, reportAt time.Time) bo
 
 func (a *Agent) logMetricsSummary(m Metrics) {
 	gpuSummary, _ := json.Marshal(m.GPUInfo)
-	a.log.debugf("metrics summary cpu=%s gpu_info=%s", m.CPU, string(gpuSummary))
+	a.log.debugf("metrics summary cpu=%s ram=%s/%s swap=%s/%s disk=%s/%s gpu_info=%s",
+		m.CPU, m.RAMUsed, m.RAMTotal, m.SwapUsed, m.SwapTotal, m.DiskUsed, m.DiskTotal, string(gpuSummary))
 }
 
 func (a *Agent) postReportBody(cfg Config, body []byte, sampleCount int, fallback bool) (int, error) {
