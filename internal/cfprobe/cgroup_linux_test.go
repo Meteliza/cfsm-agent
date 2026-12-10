@@ -99,6 +99,22 @@ func TestCgroupCPULimit(t *testing.T) {
 	}
 }
 
+func TestApplyCgroupCPUInfo(t *testing.T) {
+	writeCgroupFiles(t, map[string]string{"cpu.max": "25000 100000\n"})
+	stats := BasicStats{CPUInfo: "Intel Xeon", CPUCores: 8}
+	applyCgroupCPUInfo(&stats)
+	if stats.CPUCores != 1 || stats.CPUInfo != "Intel Xeon (quota 0.25 CPU)" {
+		t.Fatalf("got %+v", stats)
+	}
+
+	writeCgroupFiles(t, map[string]string{"cpu.max": "max 100000\n"})
+	stats = BasicStats{CPUInfo: "Intel Xeon", CPUCores: 8}
+	applyCgroupCPUInfo(&stats)
+	if stats.CPUCores != 8 || stats.CPUInfo != "Intel Xeon" {
+		t.Fatalf("unlimited: got %+v", stats)
+	}
+}
+
 func TestReadCgroupIOCounters(t *testing.T) {
 	writeCgroupFiles(t, map[string]string{
 		"io.stat": "8:0 rbytes=12288 wbytes=4096 rios=1 wios=2 dbytes=0 dios=0\n8:16 rbytes=1 wbytes=1 rios=1 wios=1\n",

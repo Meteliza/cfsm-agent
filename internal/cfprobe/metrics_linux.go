@@ -98,6 +98,7 @@ func collectBasicStats() BasicStats {
 			stats.SwapTotalMB, stats.SwapUsedMB = mem.SwapTotalMB, mem.SwapUsedMB
 		}
 		applyContainerDisk(&stats, cfg)
+		applyCgroupCPUInfo(&stats)
 	}
 	return stats
 }

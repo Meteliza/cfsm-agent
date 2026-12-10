@@ -3,7 +3,9 @@
 package cfprobe
 
 import (
+	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -83,16 +85,38 @@ func applyCgroupMemory(mem *MemoryStats, cfg containerMetricsConfig) bool {
 	return true
 }
 
-func cgroupCPULimit() float64 {
+// cgroupCPUQuota returns cpu.max as a number of CPUs (0.25 for "25000 100000").
+func cgroupCPUQuota() (float64, bool) {
 	fields := strings.Fields(cgroupFile("cpu.max"))
 	if len(fields) == 2 && fields[0] != "max" {
 		quota, err1 := strconv.ParseFloat(fields[0], 64)
 		period, err2 := strconv.ParseFloat(fields[1], 64)
 		if err1 == nil && err2 == nil && quota > 0 && period > 0 {
-			return quota / period
+			return quota / period, true
 		}
 	}
+	return 0, false
+}
+
+func cgroupCPULimit() float64 {
+	if quota, ok := cgroupCPUQuota(); ok {
+		return quota
+	}
 	return float64(runtime.NumCPU())
+}
+
+// applyCgroupCPUInfo reports the CPU quota instead of the host's core count.
+// cpu_cores is an integer on the worker, so it is rounded up and the exact
+// quota is appended to cpu_info.
+func applyCgroupCPUInfo(stats *BasicStats) {
+	quota, ok := cgroupCPUQuota()
+	if !ok {
+		return
+	}
+	if cores := int(math.Ceil(quota)); cores < stats.CPUCores {
+		stats.CPUCores = cores
+	}
+	stats.CPUInfo = strings.TrimSpace(fmt.Sprintf("%s (quota %s CPU)", stats.CPUInfo, strconv.FormatFloat(quota, 'f', -1, 64)))
 }
 
 var (
