@@ -12,6 +12,7 @@
 | 内存总量 | `MEM_TOTAL_MB`，未设置时用 `memory.max` | Pterodactyl 会在面板限额上再加约 15% 的余量写进 `memory.max`（308 MiB → 354 MiB），想和面板一致就填面板上的数 |
 | Swap | `memory.swap.max` / `memory.swap.current` | |
 | CPU | `cpu.stat:usage_usec` 的增量 ÷ `cpu.max` 配额 | 100% 表示用满了配额。面板显示的是「占一个核的百分比」，例如配额 25% 时面板 5% 对应这里 20% |
+| CPU 核数 | `cpu.max` 配额向上取整（0.25 核报 1 核），`cpu_info` 末尾附精确配额，例如 `(quota 0.25 CPU)` | 面板后端 `cpu_cores` 是整数，显示不了 0.25；`cpu.max` 为 `max` 时仍报宿主机核数 |
 | 磁盘 IO | `io.stat` 的 rbytes/wbytes/rios/wios | 只统计本容器 |
 | 磁盘用量 | `DISK_PATH` 目录下文件大小之和（硬链接只算一次） | 和 Wings 的统计方式一致；默认 `/home/container`，不存在时为 `/` |
 | 磁盘总量 | `DISK_TOTAL_MB`，未设置时用 `DISK_PATH` 所在文件系统的大小 | 面板的磁盘配额在容器里看不到，要手动填 |
