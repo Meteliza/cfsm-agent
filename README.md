@@ -1,6 +1,93 @@
 # cfsm-agent
 
+> **这是 [huilang-me/cfsm-agent](https://github.com/huilang-me/cfsm-agent) 的私用 fork**，只为在 Pterodactyl 等受限 Docker 容器里运行而加了「容器模式」，版本号形如 `v1.1.5-cg.1`。不向上游提交，上游发新版后手动同步。配套部署工具见 [cf-server-monitor-for-pterodactyl](https://github.com/Meteliza/cf-server-monitor-for-pterodactyl)。
+
+## 容器模式（本 fork 新增）
+
+上游在 Linux 上读的是 `/proc/meminfo`、`/proc/stat`、`/proc/diskstats` 和挂载点 `statfs`，放进容器后得到的是整台宿主机的数字。在 `config.conf` 里加 `CGROUP_MODE="1"` 后改为读本容器的 cgroup v2：
+
+| 指标 | 来源 | 说明 |
+|---|---|---|
+| 内存 | `memory.current - memory.stat:inactive_file` | 和 `docker stats`、Pterodactyl 面板的算法一致 |
+| 内存总量 | `MEM_TOTAL_MB`，未设置时用 `memory.max` | Pterodactyl 会在面板限额上再加约 15% 的余量写进 `memory.max`（308 MiB → 354 MiB），想和面板一致就填面板上的数 |
+| Swap | `memory.swap.max` / `memory.swap.current` | |
+| CPU | `cpu.stat:usage_usec` 的增量 ÷ `cpu.max` 配额 | 100% 表示用满了配额。面板显示的是「占一个核的百分比」，例如配额 25% 时面板 5% 对应这里 20% |
+| CPU 核数 | `cpu.max` 配额向上取整（0.25 核报 1 核），`cpu_info` 末尾附精确配额，例如 `(quota 0.25 CPU)` | 面板后端 `cpu_cores` 是整数，显示不了 0.25；`cpu.max` 为 `max` 时仍报宿主机核数 |
+| 磁盘 IO | `io.stat` 的 rbytes/wbytes/rios/wios | 只统计本容器 |
+| 磁盘用量 | `DISK_PATH` 目录下文件大小之和（硬链接只算一次） | 和 Wings 的统计方式一致；默认 `/home/container`，不存在时为 `/` |
+| 磁盘总量 | `DISK_TOTAL_MB`，未设置时用 `DISK_PATH` 所在文件系统的大小 | 面板的磁盘配额在容器里看不到，要手动填 |
+
+示例：
+
+```
+CGROUP_MODE="1"
+MEM_TOTAL_MB="308"
+DISK_PATH="/home/container"
+DISK_TOTAL_MB="716"
+```
+
+- 这 4 个键只在本地生效，服务端下发配置时会保留。Docker 方式也可以用同名环境变量设置。
+- 读不到某个 cgroup 文件时，对应指标退回上游的宿主机读法。只支持 cgroup v2。
+- 进程数、网络流量在容器里本来就只统计本容器，不受这个开关影响。
+- `-debug=1` 时每次上报会打印 `metrics summary cpu=... ram=used/total swap=... disk=used/total`，用来和面板核对。
+
+
 `cfsm-agent` 是 CF-Server-Monitor 的 Go Probe Agent，安装后会以 `cf-probe` 服务运行，定时采集服务器资源、网络流量和探测数据，并上报到指定的 Worker 地址。
+
+## 同步上游更新（本 fork 维护）
+
+上游 [huilang-me/cfsm-agent](https://github.com/huilang-me/cfsm-agent) 更新后不需要马上同步：部署时都关了自动更新（`AUTO_UPDATE="0"`），服务器会一直运行当前版本。上游修了你关心的问题或加了想要的功能时再同步。
+
+### 自动检查
+
+[`.github/workflows/sync-upstream.yml`](.github/workflows/sync-upstream.yml) 每周一 01:00 UTC 运行一次，也可以在 Actions 页面手动点「Run workflow」：
+
+- 上游没有新提交：什么也不做。
+- 能自动合并：建分支 `sync/upstream-<上游提交>`，运行 `go vet` 和 `go test`，开一个 PR，PR 里写明测试是否通过。
+- 有冲突，或推送、开 PR 失败：开一个 issue 提醒你手动处理。上游改了 `.github/workflows/` 时一定会走这一条，因为 Actions 自带的令牌不能推送工作流文件。
+
+前提：仓库 Settings → Actions → General → Workflow permissions 里勾选「Allow GitHub Actions to create and approve pull requests」，否则只会开 issue。
+
+由 Actions 开的 PR 不会再触发 Build 工作流，所以测试结果以 PR 描述里写的为准。
+
+### 手动同步
+
+```sh
+git clone https://github.com/Meteliza/cfsm-agent.git && cd cfsm-agent
+git remote add upstream https://github.com/huilang-me/cfsm-agent.git
+git fetch upstream
+git checkout -b sync/upstream origin/main
+git merge upstream/main
+go vet ./... && go test ./...
+git push -u origin sync/upstream   # 再开 PR 合并到 main
+```
+
+本 fork 改动的位置，有冲突时按这里处理，保留双方的修改：
+
+| 文件 | 本 fork 的改动 |
+|---|---|
+| `internal/cfprobe/container_metrics.go`、`cgroup_linux.go`、`cgroup_linux_test.go` | 新增文件，上游不会改到 |
+| `internal/cfprobe/metrics_linux.go` | `readCPUPercent`、`collectBasicStats`、`readMemoryStats`、`readDiskIOCounters` 开头或结尾的 `currentContainerMetrics()` 判断 |
+| `internal/cfprobe/types.go` | `Config` 末尾的 `CgroupMode`、`MemTotalMB`、`DiskPath`、`DiskTotalMB` |
+| `internal/cfprobe/config.go` | `readConfig`、`writeConfig` 里读写上面 4 个键 |
+| `internal/cfprobe/agent.go` | `Run` 和 `setConfig` 里调用 `setContainerMetrics(cfg)`；`logMetricsSummary` 多打印 ram/swap/disk |
+| `entrypoint.sh` | 环境变量列表加了 4 个键 |
+| `README.md` | 开头的 fork 说明、「容器模式」和本节 |
+| `.github/workflows/sync-upstream.yml` | 新增文件 |
+
+上游如果改了这些函数的写法，把对应的判断挪到新代码里同样的位置即可。测试 `go test ./internal/cfprobe -run 'Cgroup|Container|DirApparent'` 覆盖容器模式。
+
+### 发布和部署新版本
+
+1. 同步 PR 合并到 main 后，发布新版本。版本号用「上游版本-cg.序号」，例如上游发了 `v1.1.6`，这里就发 `v1.1.6-cg.1`；上游只有未发版的提交时，沿用上游版本号、序号加 1：
+
+   ```sh
+   gh release create v1.1.6-cg.1 -R Meteliza/cfsm-agent --target main --title "v1.1.6-cg.1（容器模式）" --notes "同步上游 v1.1.6"
+   ```
+
+   `release.yml` 会自动编译各平台二进制并上传到这个 Release，几分钟后完成。
+2. 在 [cf-server-monitor-for-pterodactyl](https://github.com/Meteliza/cf-server-monitor-for-pterodactyl) 里把默认版本改成新版本：`probe/launcher.cjs` 和 `scripts/deploy.mjs` 里的 `v1.1.6-cg.1`，README 里的版本号也一起替换。
+3. 部署到服务器：在 cf-server-monitor-for-pterodactyl 里删掉本地 `probe/cf-probe`，执行 `npm run deploy`，再用 `npm run console` 确认出现 `Go Probe started version=<新版本>` 和 `WSS connected`。服务器上的 `config.conf` 不受影响。
 
 ## 快速安装
 

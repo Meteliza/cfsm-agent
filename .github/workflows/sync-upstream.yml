@@ -1,0 +1,95 @@
+name: Sync upstream
+
+# Weekly check for new commits in huilang-me/cfsm-agent. When there are any,
+# merge them into a branch, run the tests and open a PR (or an issue if the
+# merge conflicts or the branch cannot be pushed).
+on:
+  schedule:
+    - cron: "0 1 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPSTREAM: https://github.com/huilang-me/cfsm-agent.git
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch upstream
+        id: fetch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "$UPSTREAM"
+          git fetch --no-tags upstream main
+          sha="$(git rev-parse --short upstream/main)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "branch=sync/upstream-$sha" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Already up to date with upstream $sha"
+            echo "behind=0" >> "$GITHUB_OUTPUT"
+          elif git ls-remote --exit-code origin "refs/heads/sync/upstream-$sha" >/dev/null; then
+            echo "sync/upstream-$sha already exists"
+            echo "behind=0" >> "$GITHUB_OUTPUT"
+          else
+            echo "behind=1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge
+        id: merge
+        if: steps.fetch.outputs.behind == '1'
+        run: |
+          git checkout -b "${{ steps.fetch.outputs.branch }}"
+          if git merge --no-edit upstream/main; then
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+          else
+            git diff --name-only --diff-filter=U > conflicts.txt
+            git merge --abort
+            echo "ok=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Go
+        if: steps.merge.outputs.ok == '1'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        id: test
+        if: steps.merge.outputs.ok == '1'
+        continue-on-error: true
+        run: go vet ./... && go test ./...
+
+      - name: Open PR
+        id: pr
+        if: steps.merge.outputs.ok == '1'
+        continue-on-error: true
+        run: |
+          branch="${{ steps.fetch.outputs.branch }}"
+          git push origin "$branch"
+          tests="通过"
+          [ "${{ steps.test.outcome }}" = "success" ] || tests="**失败**，合并前需要修复"
+          gh pr create --base main --head "$branch" \
+            --title "同步上游 huilang-me/cfsm-agent@${{ steps.fetch.outputs.sha }}" \
+            --body "$(printf '自动合并上游 main（%s）。\n\n- go vet + go test：%s\n- 上游提交：%s/compare/%s...%s\n\n合并后按 README「同步上游更新」发布新版本。' \
+              "${{ steps.fetch.outputs.sha }}" "$tests" "${UPSTREAM%.git}" "$(git merge-base origin/main upstream/main | cut -c1-7)" "${{ steps.fetch.outputs.sha }}")"
+
+      - name: Open issue when the PR could not be created
+        if: steps.fetch.outputs.behind == '1' && (steps.merge.outputs.ok == '0' || steps.pr.outcome == 'failure')
+        run: |
+          title="上游 huilang-me/cfsm-agent 有更新（${{ steps.fetch.outputs.sha }}），需要手动同步"
+          if gh issue list --state open --search "$title in:title" --json number --jq 'length' | grep -qx 0; then
+            reason="合并冲突，冲突文件：$(tr '\n' ' ' < conflicts.txt 2>/dev/null)"
+            [ "${{ steps.merge.outputs.ok }}" = "1" ] && reason="无法推送分支或创建 PR（上游改了 .github/workflows，或仓库未允许 Actions 创建 PR）"
+            gh issue create --title "$title" --body "$(printf '%s\n\n按 README「同步上游更新」手动处理。' "$reason")"
+          fi
