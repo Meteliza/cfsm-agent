@@ -33,6 +33,61 @@ DISK_TOTAL_MB="716"
 
 `cfsm-agent` 是 CF-Server-Monitor 的 Go Probe Agent，安装后会以 `cf-probe` 服务运行，定时采集服务器资源、网络流量和探测数据，并上报到指定的 Worker 地址。
 
+## 同步上游更新（本 fork 维护）
+
+上游 [huilang-me/cfsm-agent](https://github.com/huilang-me/cfsm-agent) 更新后不需要马上同步：部署时都关了自动更新（`AUTO_UPDATE="0"`），服务器会一直运行当前版本。上游修了你关心的问题或加了想要的功能时再同步。
+
+### 自动检查
+
+[`.github/workflows/sync-upstream.yml`](.github/workflows/sync-upstream.yml) 每周一 01:00 UTC 运行一次，也可以在 Actions 页面手动点「Run workflow」：
+
+- 上游没有新提交：什么也不做。
+- 能自动合并：建分支 `sync/upstream-<上游提交>`，运行 `go vet` 和 `go test`，开一个 PR，PR 里写明测试是否通过。
+- 有冲突，或推送、开 PR 失败：开一个 issue 提醒你手动处理。上游改了 `.github/workflows/` 时一定会走这一条，因为 Actions 自带的令牌不能推送工作流文件。
+
+前提：仓库 Settings → Actions → General → Workflow permissions 里勾选「Allow GitHub Actions to create and approve pull requests」，否则只会开 issue。
+
+由 Actions 开的 PR 不会再触发 Build 工作流，所以测试结果以 PR 描述里写的为准。
+
+### 手动同步
+
+```sh
+git clone https://github.com/Meteliza/cfsm-agent.git && cd cfsm-agent
+git remote add upstream https://github.com/huilang-me/cfsm-agent.git
+git fetch upstream
+git checkout -b sync/upstream origin/main
+git merge upstream/main
+go vet ./... && go test ./...
+git push -u origin sync/upstream   # 再开 PR 合并到 main
+```
+
+本 fork 改动的位置，有冲突时按这里处理，保留双方的修改：
+
+| 文件 | 本 fork 的改动 |
+|---|---|
+| `internal/cfprobe/container_metrics.go`、`cgroup_linux.go`、`cgroup_linux_test.go` | 新增文件，上游不会改到 |
+| `internal/cfprobe/metrics_linux.go` | `readCPUPercent`、`collectBasicStats`、`readMemoryStats`、`readDiskIOCounters` 开头或结尾的 `currentContainerMetrics()` 判断 |
+| `internal/cfprobe/types.go` | `Config` 末尾的 `CgroupMode`、`MemTotalMB`、`DiskPath`、`DiskTotalMB` |
+| `internal/cfprobe/config.go` | `readConfig`、`writeConfig` 里读写上面 4 个键 |
+| `internal/cfprobe/agent.go` | `Run` 和 `setConfig` 里调用 `setContainerMetrics(cfg)`；`logMetricsSummary` 多打印 ram/swap/disk |
+| `entrypoint.sh` | 环境变量列表加了 4 个键 |
+| `README.md` | 开头的 fork 说明、「容器模式」和本节 |
+| `.github/workflows/sync-upstream.yml` | 新增文件 |
+
+上游如果改了这些函数的写法，把对应的判断挪到新代码里同样的位置即可。测试 `go test ./internal/cfprobe -run 'Cgroup|Container|DirApparent'` 覆盖容器模式。
+
+### 发布和部署新版本
+
+1. 同步 PR 合并到 main 后，发布新版本。版本号用「上游版本-cg.序号」，例如上游发了 `v1.1.6`，这里就发 `v1.1.6-cg.1`；上游只有未发版的提交时，沿用上游版本号、序号加 1：
+
+   ```sh
+   gh release create v1.1.6-cg.1 -R Meteliza/cfsm-agent --target main --title "v1.1.6-cg.1（容器模式）" --notes "同步上游 v1.1.6"
+   ```
+
+   `release.yml` 会自动编译各平台二进制并上传到这个 Release，几分钟后完成。
+2. 在 [cf-server-monitor-for-pterodactyl](https://github.com/Meteliza/cf-server-monitor-for-pterodactyl) 里把默认版本改成新版本：`probe/launcher.cjs` 和 `scripts/deploy.mjs` 里的 `v1.1.6-cg.1`，README 里的版本号也一起替换。
+3. 部署到服务器：在 cf-server-monitor-for-pterodactyl 里删掉本地 `probe/cf-probe`，执行 `npm run deploy`，再用 `npm run console` 确认出现 `Go Probe started version=<新版本>` 和 `WSS connected`。服务器上的 `config.conf` 不受影响。
+
 ## 快速安装
 
 从面板或后台获取以下 3 个参数：
