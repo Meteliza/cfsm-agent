@@ -17,13 +17,14 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     env:
-      GH_TOKEN: ${{ github.token }}
       UPSTREAM: https://github.com/huilang-me/cfsm-agent.git
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Fetch upstream
         id: fetch
@@ -74,9 +75,13 @@ jobs:
         id: pr
         if: steps.merge.outputs.ok == '1'
         continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # gh prefers a remote named "upstream"; pin it to this fork.
+          GH_REPO: ${{ github.repository }}
         run: |
           branch="${{ steps.fetch.outputs.branch }}"
-          git push origin "$branch"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$branch"
           tests="通过"
           [ "${{ steps.test.outcome }}" = "success" ] || tests="**失败**，合并前需要修复"
           gh pr create --base main --head "$branch" \
@@ -86,10 +91,17 @@ jobs:
 
       - name: Open issue when the PR could not be created
         if: steps.fetch.outputs.behind == '1' && (steps.merge.outputs.ok == '0' || steps.pr.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # gh prefers a remote named "upstream"; pin it to this fork.
+          GH_REPO: ${{ github.repository }}
         run: |
           title="上游 huilang-me/cfsm-agent 有更新（${{ steps.fetch.outputs.sha }}），需要手动同步"
           if gh issue list --state open --search "$title in:title" --json number --jq 'length' | grep -qx 0; then
-            reason="合并冲突，冲突文件：$(tr '\n' ' ' < conflicts.txt 2>/dev/null)"
-            [ "${{ steps.merge.outputs.ok }}" = "1" ] && reason="无法推送分支或创建 PR（上游改了 .github/workflows，或仓库未允许 Actions 创建 PR）"
+            if [ "${{ steps.merge.outputs.ok }}" = "1" ]; then
+              reason="无法推送分支或创建 PR（上游改了 .github/workflows，或仓库未允许 Actions 创建 PR）"
+            else
+              reason="合并冲突，冲突文件：$(tr '\n' ' ' < conflicts.txt)"
+            fi
             gh issue create --title "$title" --body "$(printf '%s\n\n按 README「同步上游更新」手动处理。' "$reason")"
           fi
