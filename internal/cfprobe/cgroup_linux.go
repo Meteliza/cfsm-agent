@@ -13,10 +13,31 @@ import (
 	"time"
 )
 
-var cgroupRoot = "/sys/fs/cgroup"
+var (
+	cgroupRoot     = "/sys/fs/cgroup"
+	cgroupSelfFile = "/proc/self/cgroup"
+)
+
+// cgroupDir is the probe's own cgroup. With a private cgroup namespace it is
+// the mount root; with the host namespace it is the path in /proc/self/cgroup.
+func cgroupDir() string {
+	var rel string
+	_ = scanFile(cgroupSelfFile, func(line string) {
+		if p, ok := strings.CutPrefix(line, "0::"); ok {
+			rel = p
+		}
+	})
+	if rel != "" && rel != "/" {
+		dir := filepath.Join(cgroupRoot, rel)
+		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+			return dir
+		}
+	}
+	return cgroupRoot
+}
 
 func cgroupFile(name string) string {
-	return readSmallFile(filepath.Join(cgroupRoot, name))
+	return readSmallFile(filepath.Join(cgroupDir(), name))
 }
 
 // cgroupUint returns false for missing files and for "max" (no limit).
@@ -27,7 +48,7 @@ func cgroupUint(name string) (uint64, bool) {
 
 func cgroupKeyed(name string) map[string]uint64 {
 	out := map[string]uint64{}
-	_ = scanFile(filepath.Join(cgroupRoot, name), func(line string) {
+	_ = scanFile(filepath.Join(cgroupDir(), name), func(line string) {
 		fields := strings.Fields(line)
 		if len(fields) == 2 {
 			if n, err := strconv.ParseUint(fields[1], 10, 64); err == nil {
@@ -53,10 +74,11 @@ func applyCgroupMemory(mem *MemoryStats, cfg containerMetricsConfig) bool {
 	} else if limit, ok := cgroupUint("memory.max"); ok {
 		mem.MemTotalMB = limit >> 20
 	}
-	if limit, ok := cgroupUint("memory.swap.max"); ok {
-		mem.SwapTotalMB = limit >> 20
-		used, _ := cgroupUint("memory.swap.current")
+	if used, ok := cgroupUint("memory.swap.current"); ok {
 		mem.SwapUsedMB = used >> 20
+		if limit, ok := cgroupUint("memory.swap.max"); ok {
+			mem.SwapTotalMB = limit >> 20
+		}
 	}
 	return true
 }
@@ -105,7 +127,7 @@ func readCgroupCPUPercent() (float64, bool) {
 func readCgroupIOCounters() (DiskIOCounters, bool) {
 	var total DiskIOCounters
 	var devices []string
-	err := scanFile(filepath.Join(cgroupRoot, "io.stat"), func(line string) {
+	err := scanFile(filepath.Join(cgroupDir(), "io.stat"), func(line string) {
 		fields := strings.Fields(line)
 		if len(fields) < 2 {
 			return
@@ -144,13 +166,24 @@ func containerDiskPath(cfg containerMetricsConfig) string {
 	return "/"
 }
 
-// dirApparentSize sums file sizes under root (hard links counted once),
-// which is how Pterodactyl Wings measures a server's disk usage.
+// dirApparentSize sums file sizes under root (hard links counted once, other
+// filesystems such as /proc skipped), which is how Pterodactyl Wings measures
+// a server's disk usage.
 func dirApparentSize(root string) uint64 {
 	var total uint64
+	var rootDev uint64
+	if st, ok := statT(root); ok {
+		rootDev = uint64(st.Dev)
+	}
 	seen := map[[2]uint64]bool{}
-	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			if st, ok := statT(path); ok && path != root && uint64(st.Dev) != rootDev {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		info, err := d.Info()
@@ -181,4 +214,12 @@ func applyContainerDisk(stats *BasicStats, cfg containerMetricsConfig) {
 	if syscall.Statfs(path, &st) == nil {
 		stats.DiskTotalMB = st.Blocks * uint64(st.Bsize) >> 20
 	}
+}
+
+func statT(path string) (*syscall.Stat_t, bool) {
+	var st syscall.Stat_t
+	if syscall.Lstat(path, &st) != nil {
+		return nil, false
+	}
+	return &st, true
 }

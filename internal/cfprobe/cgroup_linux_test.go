@@ -16,9 +16,42 @@ func writeCgroupFiles(t *testing.T, files map[string]string) {
 			t.Fatal(err)
 		}
 	}
-	old := cgroupRoot
-	cgroupRoot = dir
-	t.Cleanup(func() { cgroupRoot = old })
+	oldRoot, oldSelf := cgroupRoot, cgroupSelfFile
+	cgroupRoot, cgroupSelfFile = dir, filepath.Join(dir, "missing")
+	t.Cleanup(func() { cgroupRoot, cgroupSelfFile = oldRoot, oldSelf })
+}
+
+func TestCgroupDirHostNamespace(t *testing.T) {
+	writeCgroupFiles(t, nil)
+	sub := filepath.Join(cgroupRoot, "system.slice", "docker-abc.scope")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "memory.current"), []byte("1048576"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cgroupSelfFile = filepath.Join(t.TempDir(), "cgroup")
+	if err := os.WriteFile(cgroupSelfFile, []byte("0::/system.slice/docker-abc.scope\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := cgroupUint("memory.current"); !ok || got != 1048576 {
+		t.Fatalf("got %d ok=%v", got, ok)
+	}
+	if err := os.WriteFile(cgroupSelfFile, []byte("0::/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if cgroupDir() != cgroupRoot {
+		t.Fatalf("private namespace: got %s", cgroupDir())
+	}
+}
+
+func TestApplyCgroupMemoryUnlimitedSwap(t *testing.T) {
+	writeCgroupFiles(t, map[string]string{"memory.current": "1048576", "memory.swap.max": "max", "memory.swap.current": "2097152"})
+	mem := MemoryStats{SwapTotalMB: 4096, SwapUsedMB: 1000}
+	applyCgroupMemory(&mem, containerMetricsConfig{Enabled: true})
+	if mem.SwapTotalMB != 4096 || mem.SwapUsedMB != 2 {
+		t.Fatalf("got %+v", mem)
+	}
 }
 
 func TestApplyCgroupMemory(t *testing.T) {
